@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Password Space Visualizer - Sequential Scan</title>
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background: #000; font-family: 'Courier New', Courier, monospace; color: #0f0; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; padding: 10px; pointer-events: none; background: rgba(0,0,0,0.7); }
+        .control-group { pointer-events: auto; display: flex; gap: 10px; margin-bottom: 5px; }
+        .slider-box { width: 100px; display: flex; flex-direction: column; font-size: 11px; }
+        .slider-box input { width: 100%; cursor: pointer; }
+        .checkbox-container { display: flex; pointer-events: auto; font-size: 11px; gap: 20px; }
+        .chk-col { display: flex; flex-direction: column; width: 100px; }
+        #crack-control { margin-top: 10px; font-weight: bold; pointer-events: auto; color: #ff0; }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+<div id="ui-layer">
+    <div class="control-group">
+        <div class="slider-box"><span id="lbl1">A: 1</span><input type="range" id="s1" min="1" max="15" value="1"></div>
+        <div class="slider-box"><span id="lbl2">B: 1</span><input type="range" id="s2" min="1" max="15" value="1"></div>
+        <div class="slider-box"><span id="lbl3">C: 1</span><input type="range" id="s3" min="1" max="15" value="1"></div>
+        <div class="slider-box" style="width: 500px;"><span id="lbl4">縮尺 10^1.0</span><input type="range" id="s4" min="1" max="15" step="0.1" value="1"></div>
+    </div>
+    <div class="checkbox-container">
+        <div class="chk-col" id="groupA">
+            <label><input type="checkbox"> 英小文字</label><label><input type="checkbox"> 英大文字</label>
+            <label><input type="checkbox"> 数字</label><label><input type="checkbox"> 記号</label>
+        </div>
+        <div class="chk-col" id="groupB">
+            <label><input type="checkbox"> 英小文字</label><label><input type="checkbox"> 英大文字</label>
+            <label><input type="checkbox"> 数字</label><label><input type="checkbox"> 記号</label>
+        </div>
+        <div class="chk-col" id="groupC">
+            <label><input type="checkbox"> 英小文字</label><label><input type="checkbox"> 英大文字</label>
+            <label><input type="checkbox"> 数字</label><label><input type="checkbox"> 記号</label>
+        </div>
+    </div>
+    <div id="crack-control">
+        <label><input type="checkbox" id="chkCrack"> ブルートフォース・スキャン開始</label>
+    </div>
+</div>
+
+<canvas id="mainCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('mainCanvas');
+const ctx = canvas.getContext('2d');
+
+const LETTERS = 26, DIGITS = 10, SPECIAL = 33;
+const SPEED = Math.pow(95, 6) / 8;
+
+const sliders = [document.getElementById('s1'), document.getElementById('s2'), document.getElementById('s3'), document.getElementById('s4')];
+const chkGroups = [document.getElementById('groupA'), document.getElementById('groupB'), document.getElementById('groupC')];
+const chkCrack = document.getElementById('chkCrack');
+
+let startTime = 0;
+let crackTimer = 0;
+let flashAlpha = 0;
+let crackedStatus = { A: false, B: false, C: false };
+
+function getGroupCharCount(groupIdx) {
+    const chks = chkGroups[groupIdx].querySelectorAll('input');
+    let count = 0;
+    if (chks[0].checked) count += LETTERS;
+    if (chks[1].checked) count += LETTERS;
+    if (chks[2].checked) count += DIGITS;
+    if (chks[3].checked) count += SPECIAL;
+    return count;
+}
+
+function pwSize(groupIdx) {
+    const base = getGroupCharCount(groupIdx);
+    const len = parseInt(sliders[groupIdx].value);
+    return base === 0 ? 0 : Math.pow(base, len);
+}
+
+function formatTime(s) {
+    if (s <= 0) return "0秒";
+    if (s < 1) return s.toFixed(4) + "秒";
+    if (s < 60) return s.toFixed(1) + "秒";
+    if (s < 3600) return (s/60).toFixed(1) + "分";
+    if (s < 31536000) return (s/86400).toFixed(1) + "日";
+    let y = s / 31536000;
+    return y < 1e10 ? y.toFixed(1) + "年" : y.toExponential(1) + "年";
+}
+
+function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+}
+
+function resetCrack() {
+    startTime = Date.now();
+    crackTimer = 0;
+    crackedStatus = { A: false, B: false, C: false };
+}
+
+window.addEventListener('resize', resize);
+sliders.forEach((s, i) => s.addEventListener('input', () => {
+    document.getElementById(`lbl${i+1}`).innerText = i < 3 ? `${String.fromCharCode(65+i)}: ${s.value}` : `縮尺 10^${parseFloat(s.value).toFixed(1)}`;
+    resetCrack();
+}));
+document.querySelectorAll('input[type="checkbox"]').forEach(c => c.addEventListener('change', resetCrack));
+
+function draw() {
+    // 背景を暗くしてサイバー感を出す
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const cx = canvas.width / 2;
+    const cy = canvas.height / 2;
+    const scale = parseFloat(sliders[3].value);
+
+    const configs = [
+        { color: 'rgba(255, 50, 50, 0.3)', stroke: '#f55' },
+        { color: 'rgba(50, 255, 50, 0.3)', stroke: '#5f5' },
+        { color: 'rgba(50, 50, 255, 0.3)', stroke: '#55f' }
+    ];
+
+    const times = [0, 1, 2].map(i => pwSize(i) / SPEED);
+
+    // 1. パスワード空間（円）の描画
+    [0, 1, 2].forEach(i => {
+        const size = pwSize(i);
+        if (size > 0) {
+            const radius = Math.sqrt(size) / Math.pow(10, scale) / 2;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.strokeStyle = configs[i].stroke;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = configs[i].color;
+            ctx.fill();
+        }
+    });
+
+    // 2. スキャンアニメーション
+    if (chkCrack.checked) {
+        crackTimer = (Date.now() - startTime) / 1000;
+
+        [0, 1, 2].forEach(i => {
+            const size = pwSize(i);
+            if (size <= 0) return;
+
+            const maxRadius = Math.sqrt(size) / Math.pow(10, scale) / 2;
+            // 進捗率 = 現在時間 / 必要時間 (1.0で完了)
+            const progress = Math.min(1.0, crackTimer / times[i]);
+            const currentRadius = maxRadius * progress;
+
+            // スキャン中の塗りつぶし（中心から広がる）
+            ctx.beginPath();
+            ctx.arc(cx, cy, currentRadius, 0, Math.PI * 2);
+            ctx.fillStyle = configs[i].stroke + '55'; // 透明度を追加
+            ctx.fill();
+
+            // スキャンの先端（波紋）
+            if (progress < 1.0) {
+                ctx.beginPath();
+                ctx.arc(cx, cy, currentRadius, 0, Math.PI * 2);
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+
+            // クラック判定
+            const label = String.fromCharCode(65 + i);
+            if (progress >= 1.0 && !crackedStatus[label]) {
+                crackedStatus[label] = true;
+                flashAlpha = 0.3;
+            }
+        });
+    }
+
+    // 3. フラッシュ
+    if (flashAlpha > 0) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha})`;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        flashAlpha -= 0.02;
+    }
+
+    drawOverlay(times, crackTimer);
+    requestAnimationFrame(draw);
+}
+
+function drawOverlay(times, crackTimer) {
+    ctx.fillStyle = '#0f0';
+    ctx.font = '13px monospace';
+    ctx.textAlign = 'left';
+
+    [0, 1, 2].forEach(i => {
+        const label = String.fromCharCode(65+i);
+        const size = pwSize(i);
+        const y = 60 + i * 25;
+        ctx.fillText(`${label} 空間サイズ: ${size.toExponential(2)}`, 310, y);
+        ctx.fillText(`   理論解読時間: ${formatTime(times[i])}`, 310, y + 12);
+    });
+
+    if (chkCrack.checked) {
+        ctx.fillStyle = 'rgba(0, 40, 0, 0.8)';
+        ctx.fillRect(10, canvas.height - 160, 350, 150);
+        ctx.strokeStyle = '#0f0';
+        ctx.strokeRect(10, canvas.height - 160, 350, 150);
+        
+        ctx.fillStyle = '#0f0';
+        ctx.font = 'bold 14px monospace';
+        ctx.fillText(">> SEQUENTIAL SCAN ACTIVE", 25, canvas.height - 135);
+        ctx.fillText(`>> ELAPSED: ${crackTimer.toFixed(2)}s`, 25, canvas.height - 115);
+        
+        ['A','B','C'].forEach((label, i) => {
+            const y = canvas.height - 80 + i * 20;
+            if (times[i] === 0) return;
+            const prog = Math.min(100, (crackTimer / times[i] * 100)).toFixed(1);
+            
+            if (crackTimer >= times[i]) {
+                ctx.fillStyle = '#f55';
+                ctx.fillText(`${label}: [COMPLETE] 100% SEARCHED`, 25, y);
+            } else {
+                ctx.fillStyle = '#0f0';
+                ctx.fillText(`${label}: [SCANNING] ${prog}% (REMAIN: ${formatTime(times[i] - crackTimer)})`, 25, y);
+            }
+        });
+    }
+}
+
+resize();
+resetCrack();
+draw();
+</script>
+</body>
+</html>
